@@ -451,7 +451,8 @@ const BLISTER_PARTS = [
   { id: "B175X",   label: "175MM 10X15" },
   { id: "B125",    label: "125MM 10X10" },
   { id: "B170L15", label: "LDS - 170MM 10X15" },
-  { id: "B160S",   label: "SDS - 160MM" }
+  { id: "B160S",   label: "SDS - 160MM" },
+  { id: "B205L",   label: "LDS/DS - 204/205MM 10X15" }
 ];
 const STRIP_PARTS = [
   { id: "S140",   label: "140MM 10X10 SINGLE STRIP (2 SIZE CAPS)" },
@@ -484,7 +485,7 @@ const ALU_WIDTHS = [92, 167, 175, 190, 205, 206, 211, 214, 220, 223, 225];
 // Foil widths that only exist on ALU-ALU. Used to flag rows whose composition text says BLISTER or STRIP.
 // 175MM is not in it: there is also a 175MM 10X15 blister part and a 175MM LDS strip part.
 const ALU_ONLY_WIDTHS = [92, 167, 205, 206, 211, 214, 220, 223, 225];
-const BLISTER_WIDTHS = [120, 125, 150, 160, 165, 170, 180, 195, 200];
+const BLISTER_WIDTHS = [120, 125, 150, 160, 165, 170, 180, 195, 200, 204];
 // Foil widths that only exist on strip. 188MM is an LD strip foil even when FMS does not write LD (production head, 09-12-2026).
 const STRIP_ONLY_WIDTHS = [188];
 // Batches whose FMS entry (foil size or pack type) is wrong: the production head gave the real change part on 09-12-2026.
@@ -612,7 +613,9 @@ function blisterPartFor(it, f) {
     case 190: if (isCet) part = "B190C"; break;
     case 195: part = "B195S"; ok = size === "SDS"; break;
     case 200: if (isPara) part = "B200P"; else if (isCet) part = "B200F"; else if (isSD) part = "B200L"; break;
-    case 205: if (isPara || /^OFLOXA\s+ROUND$/.test(size)) part = "B200P"; break;   // Ofloxa Round on 205MM blister runs on the Para Round part
+    // 204MM and 205MM LDS or DS is one change part (owner, 10-12-2026). Ofloxa Round on 205MM blister runs on the Para Round part.
+    case 204: if (/^(LDS|DS)$/.test(size)) { part = "B205L"; ok = tabs === 15; } break;
+    case 205: if (isPara || /^OFLOXA\s+ROUND$/.test(size)) part = "B200P"; else if (/^(LDS|DS)$/.test(size)) { part = "B205L"; ok = tabs === 15; } break;
   }
   if (!part) return { part: null, reason: "No blister change part on the list for size " + size + " on foil '" + it.foil + "'" };
   return { part, note: ok ? "" : unusual(it) };
