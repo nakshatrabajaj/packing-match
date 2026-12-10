@@ -411,7 +411,6 @@ const ALU_PARTS = [
   { id: "P223",   label: "OFLOXA ROUND iMARK - 223MM" },
   { id: "P225",   label: "SDS/DS/LDS - 225MM" },
   { id: "P206",   label: "SDS/DS iMARK - 206MM 15 TABS" },
-  { id: "P175S",  label: "SDS 0 SIZE iMARK - 175MM" },
   { id: "P225Z",  label: "SDS/DS ZIG ZAG CURVE - 225MM" },
   { id: "P92S",   label: "SDS/DS/LDS - 92MM" },
   { id: "P190V",  label: "VLDS/0 SIZE TABS/CAPS - 190MM" },
@@ -419,7 +418,9 @@ const ALU_PARTS = [
   { id: "P214",   label: "BIG DIAMOND - 214MM" },
   { id: "POR15",  label: "OFLOXA ROUND - 10X15" },
   { id: "P166X",  label: "166MM 10X15" },
-  { id: "P167",   label: "167MM iMARK" }
+  { id: "P167",   label: "167MM iMARK" },
+  { id: "P175X",  label: "175MM 10X15" },
+  { id: "P188",   label: "188MM LD 10X15 ORENZ" }
 ];
 const BLISTER_PARTS = [
   { id: "B150C",   label: "CITIRIZINE SIZE - 150MM (Block 02)" },
@@ -448,10 +449,9 @@ const BLISTER_PARTS = [
   { id: "B150B",   label: "BOLUS ROUND - 150MM (Block 03)" },
   { id: "B165B",   label: "BOLUS 1X2 - 165MM (Block 03)" },
   { id: "B180D",   label: "DIAMOND - 180MM (Block 03)" },
-  { id: "B175X",   label: "175MM 10X15" },
   { id: "B125",    label: "125MM 10X10" },
   { id: "B170L15", label: "LDS - 170MM 10X15" },
-  { id: "B160S",   label: "SDS - 160MM" },
+  { id: "B160S",   label: "SDS - 160MM 10X15" },
   { id: "B205L",   label: "LDS/DS - 204/205MM 10X15" }
 ];
 const STRIP_PARTS = [
@@ -465,8 +465,7 @@ const STRIP_PARTS = [
   { id: "S175",   label: "175MM 10X10 LDS" },
   { id: "S130L",  label: "130MM 10X10 LDS" },
   { id: "S130L6", label: "130MM 10X6 LDS" },
-  { id: "S130K0", label: "130MM 10X10 0 SIZE CAPSULES" },
-  { id: "S188",   label: "188MM LD 10X15 ORENZ" }
+  { id: "S130K0", label: "130MM 10X10 0 SIZE CAPSULES" }
 ];
 const mk = (prefix, n, fixedOn) => Array.from({ length: n }, (_, i) => ({ name: prefix + " " + (i + 1), part: fixedOn && fixedOn.includes(i + 1) ? "P225" : "", fixed: !!(fixedOn && fixedOn.includes(i + 1)) }));
 const SECTIONS = [
@@ -478,16 +477,17 @@ const ALL_PARTS = ALU_PARTS.concat(BLISTER_PARTS, STRIP_PARTS);
 const PART_LABEL = Object.fromEntries(ALL_PARTS.map(p => [p.id, p.label]));
 const PART_ORDER = Object.fromEntries(ALL_PARTS.map((p, i) => [p.id, i]));
 // FMS foil sizes that are the same change part as a size on the lists (confirmed by the production head).
-const FOIL_SAME_AS = { 185: 190, 90: 92, 210: 214 };
-// Near-miss sizes taken as the listed size. Not yet confirmed, so the row carries a note.
-const FOIL_ASSUMED_SAME = { 166: 165, 119: 120 };
-const ALU_WIDTHS = [92, 167, 175, 190, 205, 206, 211, 214, 220, 223, 225];
+// 166MM = 165MM and 119MM = 120MM on blister were confirmed by the owner on 10-12-2026.
+const FOIL_SAME_AS = { 185: 190, 90: 92, 210: 214, 166: 165, 119: 120 };
+// Near-miss sizes taken as the listed size before they are confirmed. Such a row carries a note. None at present.
+const FOIL_ASSUMED_SAME = {};
+const ALU_WIDTHS = [92, 167, 175, 188, 190, 205, 206, 211, 214, 220, 223, 225];
 // Foil widths that only exist on ALU-ALU. Used to flag rows whose composition text says BLISTER or STRIP.
-// 175MM is not in it: there is also a 175MM 10X15 blister part and a 175MM LDS strip part.
+// 175MM is not in it: there is also a 175MM LDS strip part. A blister batch on 175MM is handled in classify().
 const ALU_ONLY_WIDTHS = [92, 167, 205, 206, 211, 214, 220, 223, 225];
+// 188MM is the ALU-ALU Orenz 10X15 change part whatever the composition says (owner, 10-12-2026; it was planned as strip before).
+const ALU_ALWAYS_WIDTHS = [188];
 const BLISTER_WIDTHS = [120, 125, 150, 160, 165, 170, 180, 195, 200, 204];
-// Foil widths that only exist on strip. 188MM is an LD strip foil even when FMS does not write LD (production head, 09-12-2026).
-const STRIP_ONLY_WIDTHS = [188];
 // Batches whose FMS entry (foil size or pack type) is wrong: the production head gave the real change part on 09-12-2026.
 // "foil" is filled where the FMS foil size is the wrong one. A line can stay after FMS is corrected, the result is the same.
 const BATCH_FIX = {
@@ -495,7 +495,9 @@ const BATCH_FIX = {
   T26K129B: { part: "P92S" }, T26K317B: { part: "P92S" },
   T26K351B: { part: "B170O", foil: "170MM" }, T26K351C: { part: "B180O", foil: "180MM" }, T26K433A: { part: "B180D", foil: "180MM" },
   T26K578C: { part: "P223" }, T26K578D: { part: "P223" }, T26K578E: { part: "P223" },
-  T26K231C: { part: "B150C", foil: "150MM" }
+  T26K231C: { part: "B150C", foil: "150MM" },
+  // FMS has no pack type for these two. They are LD 185MM strip VLDS, which runs on the 180MM VLDS strip part (owner, 10-12-2026).
+  T26K095A: { part: "S180V" }, T26K095B: { part: "S180V" }
 };
 // Minutes to pack 1 lakh tablets or capsules on each change part: running time only, same on any machine of that type.
 // From the production head's timing sheet. A change part missing here has no time yet.
@@ -504,20 +506,25 @@ const RATE_MIN = {
   B125: 300, B170L: 180, B150S: 120, B150C: 90, B170D: 120, B170L15: 120, B150S3: 300, B180D: 120, B200P: 120, B180C5: 300, B180C4: 300, B180O: 300,
   S175: 360, S180V: 300, S140: 240, S150: 240, S130L: 240, S130L6: 300, S110: 240, S120: 360, S180O: 120, S135: 180,
   // Second sheet (16 Nov 2026). The 92MM sample part is 8 hours for 0.10 lakh, which is 4800 minutes per lakh.
-  POR15: 120, P92C: 4800, P92S: 4800, P92V: 4800, P214: 120, P211X: 120, P225Z: 150, P190C: 120,
+  POR15: 120, P92C: 4800, P92S: 4800, P92V: 4800, P211X: 120, P225Z: 150, P190C: 120,
   B170O: 80, B195S: 140, B165D: 120,
   S130K0: 240,
-  // Third sheet (17 Nov 2026). Its "170 MM 10X15" row stands where 175MM 10X15 was asked, so it is used for that part
-  // (LDS - 170MM 10X15 already has the same 2 hours). 1 and 2 size caps on 170MM are one change part, both 2 h 30.
+  // Third sheet (17 Nov 2026). 1 and 2 size caps on 170MM are one change part, both 2 h 30.
   P167: 480,
-  B120M: 300, B175X: 120, B190C: 120, B200F: 300, B200L: 150, B150S7: 210, B150S1: 900, B150K1: 120,
-  B170L7: 120, B170K0: 210, B170K12: 150, B170K04: 900, B150B: 1200
+  B120M: 300, B190C: 120, B200F: 300, B200L: 150, B150S7: 210, B150S1: 900, B150K1: 120,
+  B170L7: 120, B170K0: 210, B170K12: 150, B170K04: 900, B150B: 1200,
+  // Owner's filled change part list (10-12-2026). 175MM 10X15 and 188MM Orenz moved to ALU-ALU, Big Diamond 214MM corrected
+  // from 2 h to 2 h 30, 80 hours per lakh confirmed for all three 92MM parts, and the last untimed parts got a time.
+  P175X: 120, P188: 150, P214: 150,
+  B165B: 2400, B160S: 180, B205L: 240
 };
 const durMin = (qty, rate) => Math.ceil(qty * rate / 100000);
 for (const sec of SECTIONS) { const r = sec.parts.map(p => RATE_MIN[p.id]).filter(Boolean); sec.avgRate = Math.round(r.reduce((a, b) => a + b, 0) / r.length); }
-const SCHED_KEY = "pm_schedule_v1";
-// Working hours are a placeholder until the factory's shift timings are confirmed. Changeover and gap are the owner's figures.
-const SCHED_DEFAULT = { dayStart: "06:00", dayEnd: "22:30", changeover: 120, gap: 15 };
+// v1 held one working day (06:00 to 22:30, a placeholder). v2 holds the two shifts, so a saved v1 does not hide the real hours.
+const SCHED_KEY = "pm_schedule_v2", SCHED_KEY_OLD = "pm_schedule_v1";
+// Factory shifts given by the owner on 10-12-2026: shift 1 07:30 to 17:30, shift 2 18:00 to 02:30. dayStart and dayEnd are shift 1.
+// Changeover and gap are the owner's figures.
+const SCHED_DEFAULT = { dayStart: "07:30", dayEnd: "17:30", shift2Start: "18:00", shift2End: "02:30", changeover: 120, gap: 15 };
 
 const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const fmtN = n => Number(n || 0).toLocaleString("en-IN");
@@ -582,7 +589,13 @@ function aluPartFor(it, f) {
     case 206: part = "P206"; ok = isSds; break;
     case 205: part = "P205"; ok = isOflo; break;
     case 190: part = isCet ? "P190C" : "P190V"; ok = isCet || isVlds || size === "LDS"; break;
-    case 175: part = (isSds || isVlds) ? "P175S" : "P175C"; ok = isCet || isSds || isVlds; break;
+    // 175MM: 10X15 is its own change part. There is no SDS / 0 size 175MM set (owner, 10-12-2026).
+    case 175:
+      if (tabsOf(lay) === 15) part = "P175X";
+      else if (isSds || isVlds) return { part: null, reason: "No ALU-ALU change part on the list for size " + size + " on foil '" + it.foil + "'" };
+      else { part = "P175C"; ok = isCet; }
+      break;
+    case 188: part = "P188"; ok = /ORENZ|ORANGE/.test(size); break;
     case 92:  part = (isCet || isOflo) ? "P92C" : isVlds ? "P92V" : "P92S"; ok = isCet || isOflo || isVlds || isSds; break;
     default: return { part: null, reason: "Foil size '" + it.foil + "' has no ALU-ALU change part on the list" };
   }
@@ -592,7 +605,7 @@ function blisterPartFor(it, f) {
   const size = it.size, tabs = tabsOf(it.layout);
   const isCet = /CETRIZINE|CITIRIZINE/.test(size), isOflo = /OFLOXA/.test(size), isSD = /^(SDS|DS)$/.test(size);
   const isBolus = /BOLUS/.test(size), isDia = /DIAMOND/.test(size), isPara = /PARA/.test(size);
-  let part = null, ok = true;
+  let part = null, ok = true, same = "";
   switch (f.w) {
     case 120: part = "B120M"; ok = isSD; break;
     case 125: part = "B125"; break;
@@ -606,10 +619,11 @@ function blisterPartFor(it, f) {
       if (size === "CAP 0") part = tabs === 4 ? "B170K04" : "B170K0"; else if (/^CAP [12]$/.test(size)) part = "B170K12";
       else if (isOflo) part = "B170O"; else if (isSD) part = "B170D"; else if (size === "LDS") part = tabs === 7 ? "B170L7" : tabs === 15 ? "B170L15" : "B170L";
       break;
-    case 175: part = "B175X"; ok = tabs === 15; break;
     case 180:
       if (isCet) { part = tabs === 4 ? "B180C4" : "B180C5"; ok = tabs === 4 || tabs === 5; } else if (isOflo) part = "B180O"; else if (isDia) part = "B180D";
       break;
+    // 186MM Cetrizine runs on the 190MM 20 tabs change part (owner, 10-12-2026).
+    case 186: if (isCet) { part = "B190C"; same = "186MM foil runs on the 190MM 20 tabs change part"; } break;
     case 190: if (isCet) part = "B190C"; break;
     case 195: part = "B195S"; ok = size === "SDS"; break;
     case 200: if (isPara) part = "B200P"; else if (isCet) part = "B200F"; else if (isSD) part = "B200L"; break;
@@ -618,12 +632,14 @@ function blisterPartFor(it, f) {
     case 205: if (isPara || /^OFLOXA\s+ROUND$/.test(size)) part = "B200P"; else if (/^(LDS|DS)$/.test(size)) { part = "B205L"; ok = tabs === 15; } break;
   }
   if (!part) return { part: null, reason: "No blister change part on the list for size " + size + " on foil '" + it.foil + "'" };
-  return { part, note: ok ? "" : unusual(it) };
+  return { part, note: [ok ? "" : unusual(it), same].filter(Boolean).join("; ") };
 }
 function stripPartFor(it, f) {
   const size = it.size, tabs = tabsOf(it.layout);
   const isCet = /CETRIZINE|CITIRIZINE/.test(size), isOflo = /OFLOXA/.test(size);
   let part = null, ok = true;
+  // 185MM strip VLDS is the same change part as 180MM VLDS (owner, 10-12-2026). On ALU-ALU 185MM stays the 190MM part.
+  if (f.raw === 185) return { part: "S180V", note: [size === "VLDS" ? "" : unusual(it), "185MM strip foil runs on the 180MM VLDS change part"].filter(Boolean).join("; ") };
   switch (f.w) {
     case 110: part = "S110"; ok = size === "CAP 2"; break;
     case 120: part = "S120"; ok = /ORENZ|ORANGE/.test(size); break;
@@ -633,7 +649,6 @@ function stripPartFor(it, f) {
     case 150: part = "S150"; ok = size === "CAP 1"; break;
     case 175: part = "S175"; ok = size === "LDS"; break;
     case 180: part = isOflo ? "S180O" : "S180V"; ok = isOflo || size === "VLDS"; break;
-    case 188: part = "S188"; ok = /ORENZ|ORANGE/.test(size); break;
     default: return { part: null, reason: "No strip change part on the list for foil '" + it.foil + "'" };
   }
   return { part, note: ok ? "" : unusual(it) };
@@ -652,7 +667,12 @@ function classify(it) {
   const f = foilInfo(it.foil), comp = it.pack;
   let type = "", why = "";
   if (f.ld) { type = "STRIP"; if (comp && comp !== "STRIP") why = "Composition says " + comp + ", LD foil is a strip size, planned as strip"; }
-  else if (f.w != null && STRIP_ONLY_WIDTHS.includes(f.w)) { type = "STRIP"; if (comp && comp !== "STRIP") why = "Composition says " + comp + ", foil " + String(it.foil).trim() + " is a strip size, planned as strip"; }
+  else if (f.w != null && ALU_ALWAYS_WIDTHS.includes(f.w)) { type = "ALU"; if (comp !== "ALU") why = (comp ? "Composition says " + comp : "Pack type not written in composition") + ", foil " + String(it.foil).trim() + " is an ALU-ALU change part, planned as ALU-ALU"; }
+  else if (comp === "BLISTER" && f.w === 175) {
+    // There is no blister change part on 175MM. 175MM 10X15 is an ALU-ALU change part (owner, 10-12-2026).
+    if (tabsOf(it.layout) !== 15) return { type: "", un: "Composition says BLISTER but foil " + it.foil + " is an ALU-ALU size. Check which is right" };
+    type = "ALU"; why = "Composition says BLISTER, 175MM 10X15 is an ALU-ALU change part, planned as ALU-ALU";
+  }
   else if (comp === "STRIP" || comp === "BLISTER") {
     // 205MM is an ALU size but also the blister Para Round size, so a blister batch on 205MM is checked against the blister list.
     if (f.w != null && ALU_ONLY_WIDTHS.includes(f.w) && !(comp === "BLISTER" && f.w === 205)) return { type: "", un: "Composition says " + comp + " but foil " + it.foil + " is an ALU-ALU size. Check which is right" };
@@ -772,22 +792,40 @@ function planSection(sec, items, machineCfg, opts) {
   return { sec, machines, unallotted, total, totalRun, avg, partRows, advice, changeovers: machines.reduce((s, m) => s + m.changeovers, 0), allotted: machines.reduce((s, m) => s + m.batches, 0) };
 }
 // ---------- clock ----------
-// Times are whole minutes on a plain calendar (no time zone). Work happens between dayStart and dayEnd, Monday to Saturday.
+// Times are whole minutes on a plain calendar (no time zone). Work happens inside the shifts, Monday to Saturday.
 const hm = s => { const m = String(s || "").match(/^(\d{1,2}):(\d{2})/); return m ? (+m[1]) * 60 + (+m[2]) : 0; };
 const hrs = min => { min = Math.round(min); const h = Math.floor(min / 60), m = min % 60; return h ? h + " h" + (m ? " " + m + " min" : "") : m + " min"; };
 const fmtClock = t => { const d = new Date(t * 60000), p = n => String(n).padStart(2, "0"); return p(d.getUTCDate()) + "-" + p(d.getUTCMonth() + 1) + "-" + d.getUTCFullYear() + " " + p(d.getUTCHours()) + ":" + p(d.getUTCMinutes()); };
 const dayName = t => ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][new Date(t * 60000).getUTCDay()];
+// The day's shifts as [start, end] minutes counted from that day's midnight. An end past 1440 runs into the next morning.
+function shiftWindows(opts) {
+  const a1 = hm(opts.dayStart); let b1 = hm(opts.dayEnd);
+  if (b1 <= a1) b1 += 1440;                                  // ends after midnight. The same time twice means round the clock
+  const win = [[a1, b1]], ok = v => /^\d{1,2}:\d{2}/.test(v || "");
+  if (ok(opts.shift2Start) && ok(opts.shift2End) && opts.shift2Start !== opts.shift2End) {
+    let a2 = hm(opts.shift2Start), b2 = hm(opts.shift2End);
+    if (a2 < a1) a2 += 1440;
+    if (a2 < b1) a2 = b1;                                    // shift 2 cannot start before shift 1 ends
+    while (b2 <= a2) b2 += 1440;
+    b2 = Math.min(b2, a1 + 1440);                            // and it ends before the next day's shift 1
+    if (b2 > a2) { if (a2 === b1) win[0][1] = b2; else win.push([a2, b2]); }
+  }
+  return win;
+}
+const hoursTxt = o => { const w = shiftWindows(o), p = n => String(n).padStart(2, "0"), c = m => p(Math.floor(m / 60) % 24) + ":" + p(m % 60); return w.map((x, i) => (w.length > 1 ? "Shift " + (i + 1) + " " : "") + c(x[0]) + " to " + c(x[1])).join(", ") + ", Sundays off"; };
+// Shifts run Monday to Saturday. A shift that ends after midnight belongs to the day it started on, so Saturday's
+// second shift runs into Sunday morning and Monday starts with shift 1.
 function makeClock(opts) {
-  let ds = hm(opts.dayStart), de = hm(opts.dayEnd);
-  if (de <= ds) { ds = 0; de = 1440; }                     // end not after start means round the clock
-  const mod = t => ((t % 1440) + 1440) % 1440, isSun = t => new Date(t * 60000).getUTCDay() === 0;
+  const win = shiftWindows(opts), isSun = d => new Date(d * 86400000).getUTCDay() === 0;
+  // The shift that t falls in, or the next one after t, as [start, end] in minutes.
+  const windowAt = t => { for (let d = Math.floor(t / 1440) - 1; ; d++) { if (isSun(d)) continue; for (const [a, b] of win) if (t < d * 1440 + b) return [d * 1440 + a, d * 1440 + b]; } };
   // First working minute at or after t.
-  const nextWork = t => { for (;;) { const m = mod(t); if (isSun(t)) t += 1440 - m + ds; else if (m < ds) t += ds - m; else if (m >= de) t += 1440 - m + ds; else return t; } };
-  // Adds working minutes (changeovers and gaps), pausing outside working hours.
-  const addWork = (t, mins) => { t = nextWork(t); while (mins > 0) { const left = de - mod(t); if (mins < left) return t + mins; mins -= left; t = nextWork(t + left); } return t; };
+  const nextWork = t => Math.max(t, windowAt(t)[0]);
+  // Adds working minutes (changeovers and gaps), pausing outside the shifts.
+  const addWork = (t, mins) => { for (;;) { const [a, b] = windowAt(t); t = Math.max(t, a); if (mins < b - t) return t + mins; mins -= b - t; t = b; } };
   return { nextWork, addWork };
 }
-// Gives every batch a start and end. A batch starts in working hours and runs until it is done, in overtime if needed.
+// Gives every batch a start and end. A batch starts inside a shift and runs until it is done, past the shift end if needed.
 // When a machine reaches a change part with no time, that batch and all later ones on that machine get no times.
 function schedulePlan(plan, opts, startMin) {
   const clock = makeClock(opts);
@@ -829,8 +867,11 @@ const TYPE_TITLE = { ALU: "ALU-ALU", BLISTER: "Blister", STRIP: "Strip", "": "" 
 let planItems = null;
 function loadSched() {
   try {
-    const s = JSON.parse(localStorage.getItem(SCHED_KEY) || "null"), ok = v => /^\d{1,2}:\d{2}$/.test(v || "");
-    if (s && ok(s.dayStart) && ok(s.dayEnd)) return { dayStart: s.dayStart, dayEnd: s.dayEnd, changeover: Math.max(0, Math.round(+s.changeover || 0)), gap: Math.max(0, Math.round(+s.gap || 0)) };
+    const s = JSON.parse(localStorage.getItem(SCHED_KEY) || "null"), ok = v => /^\d{1,2}:\d{2}$/.test(v || ""), num = v => Math.max(0, Math.round(+v || 0));
+    if (s && ok(s.dayStart) && ok(s.dayEnd)) return { dayStart: s.dayStart, dayEnd: s.dayEnd, shift2Start: ok(s.shift2Start) ? s.shift2Start : "", shift2End: ok(s.shift2End) ? s.shift2End : "", changeover: num(s.changeover), gap: num(s.gap) };
+    // Settings saved before the shifts were known: keep the changeover and gap, take the shift hours fresh.
+    const old = JSON.parse(localStorage.getItem(SCHED_KEY_OLD) || "null");
+    if (old && old.changeover != null && old.gap != null) return { ...SCHED_DEFAULT, changeover: num(old.changeover), gap: num(old.gap) };
   } catch (e) {}
   return { ...SCHED_DEFAULT };
 }
@@ -844,16 +885,17 @@ function startMinOf() {
 function renderSchedSetup() {
   $("schedSetup").innerHTML = '<div class="schedBox"><b>Schedule</b>'
     + '<div class="schedRow"><label>Plan starts on <input type="date" id="sDate" value="' + esc(schedStart.date) + '"></label><label>at <input type="time" id="sTime" value="' + esc(schedStart.time) + '"></label></div>'
-    + '<div class="schedRow"><label>Working hours from <input type="time" id="sFrom" value="' + esc(sched.dayStart) + '"></label><label>to <input type="time" id="sTo" value="' + esc(sched.dayEnd) + '"></label>'
+    + '<div class="schedRow"><label>Shift 1 from <input type="time" id="sFrom" value="' + esc(sched.dayStart) + '"></label><label>to <input type="time" id="sTo" value="' + esc(sched.dayEnd) + '"></label>'
+    + '<label>Shift 2 from <input type="time" id="sFrom2" value="' + esc(sched.shift2Start) + '"></label><label>to <input type="time" id="sTo2" value="' + esc(sched.shift2End) + '"></label></div><div class="schedRow">'
     + '<label>Changeover <input type="number" id="sCo" min="0" step="5" value="' + sched.changeover + '"> min</label><label>Gap between batches <input type="number" id="sGap" min="0" step="5" value="' + sched.gap + '"> min</label></div>'
-    + '<div class="hint">Every machine starts at the date and time above. Sundays are off. A batch still running when the day ends is finished in overtime, and the next one starts on the next working day. Time per lakh comes from the production head\'s sheet. When a machine reaches a change part with no time yet, that batch and the ones after it show no times.</div></div>';
+    + '<div class="hint">Every machine starts at the date and time above. Sundays are off. A shift that ends after midnight belongs to the day it started on. Leave shift 2 empty if there is only one shift. A batch still running when a shift ends carries on until it is done, and the next one starts in the next shift. Time per lakh comes from the production head\'s sheet. When a machine reaches a change part with no time yet, that batch and the ones after it show no times.</div></div>';
   const upd = () => {
     schedStart.date = $("sDate").value; schedStart.time = $("sTime").value || sched.dayStart;
-    sched = { dayStart: $("sFrom").value || SCHED_DEFAULT.dayStart, dayEnd: $("sTo").value || SCHED_DEFAULT.dayEnd, changeover: Math.max(0, Math.round(+$("sCo").value || 0)), gap: Math.max(0, Math.round(+$("sGap").value || 0)) };
+    sched = { dayStart: $("sFrom").value || SCHED_DEFAULT.dayStart, dayEnd: $("sTo").value || SCHED_DEFAULT.dayEnd, shift2Start: $("sFrom2").value || "", shift2End: $("sTo2").value || "", changeover: Math.max(0, Math.round(+$("sCo").value || 0)), gap: Math.max(0, Math.round(+$("sGap").value || 0)) };
     try { localStorage.setItem(SCHED_KEY, JSON.stringify(sched)); } catch (e) {}
     renderPlan();
   };
-  ["sDate", "sTime", "sFrom", "sTo", "sCo", "sGap"].forEach(id => $(id).onchange = upd);
+  ["sDate", "sTime", "sFrom", "sTo", "sFrom2", "sTo2", "sCo", "sGap"].forEach(id => $(id).onchange = upd);
 }
 function renderMachineSetup() {
   let h = "";
@@ -881,8 +923,8 @@ const finishTxt = m => !m.batches ? "" : (m.finish != null ? dayName(m.finish) +
 function planWorkbook(plan) {
   const wb = XLSX.utils.book_new(), day = stamp(), o = plan.opts, st = plan.startMin;
   const sum = [["PRIMARY PACKING MACHINE PLAN", day],
-    ["Plan starts", st != null ? dayName(st) + " " + fmtClock(st) : "not set"], ["Working hours", o.dayStart + " to " + o.dayEnd + ", Sundays off"], ["Changeover", hrs(o.changeover)], ["Gap between batches", hrs(o.gap)],
-    ["Run time = quantity x time per lakh for the change part. A batch still running at day end is finished in overtime. Only batches whose carton and foil are ready are planned."]];
+    ["Plan starts", st != null ? dayName(st) + " " + fmtClock(st) : "not set"], ["Working hours", hoursTxt(o)], ["Changeover", hrs(o.changeover)], ["Gap between batches", hrs(o.gap)],
+    ["Run time = quantity x time per lakh for the change part. A batch still running when a shift ends carries on until it is done. Only batches whose carton and foil are ready are planned."]];
   for (const p of plan.sections) {
     sum.push([], [p.sec.title.toUpperCase()], ["Machine", "Fixed", "Change parts in running order", "Batches", "Tablets/Capsules", "Run time", "Changeovers", "First start", "Finishes", "Batches without time"]);
     for (const m of p.machines) sum.push([m.name, m.fixed ? "Fixed" : "", m.groups.map(g => PART_LABEL[g.part]).join("  ->  ") || "(nothing to run)", m.batches, m.qty, hrs(m.run), m.changeovers, m.firstStart != null ? fmtClock(m.firstStart) : "", m.finish != null ? fmtClock(m.finish) : "", m.untimed || 0]);
