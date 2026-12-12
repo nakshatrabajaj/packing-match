@@ -63,6 +63,14 @@
   .schedRow input[type=number] { width:70px; }
   td.t { white-space:nowrap; font-variant-numeric:tabular-nums; }
   details.setupBox table.setup { margin-top:6px; }
+  tr.pr td { background:#fff4d6; }
+  .prioBar { display:flex; flex-wrap:wrap; gap:8px 16px; align-items:center; margin-top:10px; font-size:14px; }
+  .prioBar input[type=text] { font:inherit; font-size:14px; padding:5px 8px; width:260px; }
+  .prioBox textarea { font:inherit; font-size:14px; width:100%; box-sizing:border-box; margin-top:8px; padding:6px 8px; }
+  .prioBox details { background:#fff; }
+  .prioBox .flags table { margin-top:0; }
+  .prioBox td.c, .prioBox th.c { width:34px; text-align:center; }
+  .prioBox input[type=checkbox] { width:17px; height:17px; cursor:pointer; }
 </style>
 </head>
 <body>
@@ -122,13 +130,14 @@
         <p class="hint" style="margin-top:0">Allots the matched batches to the ALU-ALU, Blister and Strip machines by change part, so each machine changes over as little as possible, and gives every batch a start and end time.</p>
         <div id="schedSetup"></div>
         <div id="machineSetup"></div>
+        <div id="prioSetup"></div>
         <div id="woOut"></div>
         <div id="planOut" style="margin-top:14px"></div>
       </div>
     </div>
   </div>
 
-  <p class="hint">Rules: exact batch number match. Carton Sent (column I) must be ticked or have a quantity; the word “Pend” does not count. Foil Qty Issued must be filled. Foil Qty Returned must be blank on every row for that batch; a typed 0 counts as filled. Tablets are checked on the TABLET and Beta Lectum tabs, capsules on the CAPSULE tabs, of the PM sheets named in the bookmark. Machine plan: change part is chosen by foil size and tablet or capsule size; LD foil means strip; 185MM, 90MM and 210MM in FMS are treated as the 190MM, 92MM and 214MM change parts; machines are balanced by running hours; each batch gets a start and end from its quantity and the time per lakh of its change part; batches matched on the Beta Lectum tab are left out of the machine plan.</p>
+  <p class="hint">Rules: exact batch number match. Carton Sent (column I) must be ticked or have a quantity; the word “Pend” does not count. Foil Qty Issued must be filled. Foil Qty Returned must be blank on every row for that batch; a typed 0 counts as filled. Tablets are checked on the TABLET and Beta Lectum tabs, capsules on the CAPSULE tabs, of the PM sheets named in the bookmark. Machine plan: change part is chosen by foil size and tablet or capsule size; LD foil means strip; 185MM, 90MM and 210MM in FMS are treated as the 190MM, 92MM and 214MM change parts; machines are balanced by running hours; each batch gets a start and end from its quantity and the time per lakh of its change part; batches matched on the Beta Lectum tab are left out of the machine plan; batches ticked as priority run first in their change part, and that change part moves to the front of its machine, after the change part already on the machine.</p>
 </div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
@@ -732,10 +741,11 @@ function planSection(sec, items, machineCfg, opts) {
   for (const [p, arr] of groups) { partQty[p] = arr.reduce((s, x) => s + x.qty, 0); partMin[p] = arr.reduce((s, x) => s + x.min, 0); }
   const add = (m, part, arr) => { let g = m.groups.find(x => x.part === part); if (!g) { g = { part, items: [], qty: 0, min: 0 }; m.groups.push(g); } for (const x of arr) { g.items.push(x); g.qty += x.qty; g.min += x.min; m.qty += x.qty; m.run += x.min; m.load += x.min; } };
   // 1. Change parts already on machines: split the batches between those machines, biggest batch first to the lighter machine.
+  //    Priority batches are shared out first, so each machine starts with its share of them.
   const installed = new Map();
   machines.forEach(m => { if (m.part) { if (!installed.has(m.part)) installed.set(m.part, []); installed.get(m.part).push(m); } });
   for (const [part, ms] of installed) {
-    const arr = (groups.get(part) || []).slice().sort((a, b) => b.qty - a.qty || (a.batch < b.batch ? -1 : a.batch > b.batch ? 1 : 0));
+    const arr = (groups.get(part) || []).slice().sort((a, b) => (b.prio - a.prio) || b.qty - a.qty || (a.batch < b.batch ? -1 : a.batch > b.batch ? 1 : 0));
     const partLoad = new Map(ms.map(m => [m, 0]));
     for (const it of arr) {
       let best = ms[0]; for (const m of ms) if (partLoad.get(m) < partLoad.get(best)) best = m;
@@ -754,13 +764,15 @@ function planSection(sec, items, machineCfg, opts) {
     if (best.groups.length || best.part) best.load += opts.changeover;
     add(best, part, arr);
   }
-  // 3. Running order on each machine: the change part already on it first, then the change part with the oldest pending batch.
-  const cmpItem = (a, b) => (a.pkey < b.pkey ? -1 : a.pkey > b.pkey ? 1 : 0) || (a.comp < b.comp ? -1 : a.comp > b.comp ? 1 : 0) || (a.batch < b.batch ? -1 : a.batch > b.batch ? 1 : 0);
+  // 3. Running order on each machine: the change part already on it first, then change parts that hold a priority batch,
+  //    then the rest, each time the one with the oldest pending batch first. Inside a change part: priority batches first,
+  //    oldest first, then the others, oldest first.
+  const cmpItem = (a, b) => (b.prio - a.prio) || (a.pkey < b.pkey ? -1 : a.pkey > b.pkey ? 1 : 0) || (a.comp < b.comp ? -1 : a.comp > b.comp ? 1 : 0) || (a.batch < b.batch ? -1 : a.batch > b.batch ? 1 : 0);
   let total = 0, totalRun = 0;
   for (const m of machines) {
-    for (const g of m.groups) { g.items.sort(cmpItem); g.oldest = g.items.length ? g.items[0].pkey : "999999999999"; }
+    for (const g of m.groups) { g.items.sort(cmpItem); g.oldest = g.items.length ? g.items[0].pkey : "999999999999"; g.prio = g.items.length ? g.items[0].prio : false; }
     m.groups = m.groups.filter(g => g.items.length);
-    m.groups.sort((a, b) => ((b.part === m.part) - (a.part === m.part)) || (a.oldest < b.oldest ? -1 : a.oldest > b.oldest ? 1 : 0) || b.qty - a.qty || PART_ORDER[a.part] - PART_ORDER[b.part]);
+    m.groups.sort((a, b) => ((b.part === m.part) - (a.part === m.part)) || (b.prio - a.prio) || (a.oldest < b.oldest ? -1 : a.oldest > b.oldest ? 1 : 0) || b.qty - a.qty || PART_ORDER[a.part] - PART_ORDER[b.part]);
     m.batches = m.groups.reduce((s, g) => s + g.items.length, 0);
     m.changeovers = Math.max(0, m.groups.length - 1) + (m.part && m.groups.length && m.groups[0].part !== m.part ? 1 : 0);
     let seq = 0;
@@ -844,7 +856,8 @@ function schedulePlan(plan, opts, startMin) {
   return plan;
 }
 // Classifies every batch, plans each machine type, then puts the clock on it.
-function planAll(items, cfgs, opts, startMin) {
+// prioSet holds the batch numbers ticked as priority. They carry PRIORITY in the Note column.
+function planAll(items, cfgs, opts, startMin, prioSet) {
   opts = opts || SCHED_DEFAULT;
   const byType = { ALU: [], BLISTER: [], STRIP: [] }, unallotted = [], beta = []; let skipped = 0;
   for (const it of items) {
@@ -853,11 +866,13 @@ function planAll(items, cfgs, opts, startMin) {
     const c = classify(it);
     if (c.skip) { skipped++; continue; }
     if (c.un) { unallotted.push({ ...it, type: c.type, reason: c.un }); continue; }
-    it.type = c.type; it.part = c.part; it.note = c.note; byType[c.type].push(it);
+    it.prio = !!(prioSet && prioSet.has(it.batch));
+    it.type = c.type; it.part = c.part; it.note = [it.prio ? "PRIORITY" : "", c.note].filter(Boolean).join("; "); byType[c.type].push(it);
   }
   const sections = SECTIONS.map(sec => planSection(sec, byType[sec.id], cfgs[sec.id], opts));
   for (const p of sections) unallotted.push(...p.unallotted);
   const plan = { sections, unallotted, skipped, beta, allotted: sections.reduce((s, p) => s + p.allotted, 0), changeovers: sections.reduce((s, p) => s + p.changeovers, 0) };
+  plan.prio = sections.flatMap(p => p.machines.flatMap(m => m.groups.flatMap(g => g.items.filter(it => it.prio).map(it => it.batch))));
   if (startMin != null) schedulePlan(plan, opts, startMin);
   return plan;
 }
@@ -932,7 +947,7 @@ function planWorkbook(plan) {
     if (p.advice.length) { sum.push(["Load check"]); for (const a of p.advice) sum.push([a]); }
     if (p.partRows.length) { sum.push(["Change part", "Batches", "Tablets/Capsules", "Time per lakh", "Run time", "Share of hours %", "Machines' worth", "Runs on"]); for (const r of p.partRows) sum.push([PART_LABEL[r.part], r.batches, r.qty, RATE_MIN[r.part] ? hrs(RATE_MIN[r.part]) : "not given", r.timed ? hrs(r.min) : "not given", r.share, r.worth, r.on.join(", ")]); }
   }
-  sum.push([], ["Not allotted (see last sheet)", plan.unallotted.length], ["Bottle or no-foil packs (not for these machines)", plan.skipped], ["Beta Lectum batches (planned separately on the beta machines)", plan.beta.length, plan.beta.map(b => b.batch).join(", ")]);
+  sum.push([], ["Priority batches (run first in their change part)", plan.prio.length, plan.prio.join(", ")], ["Not allotted (see last sheet)", plan.unallotted.length], ["Bottle or no-foil packs (not for these machines)", plan.skipped], ["Beta Lectum batches (planned separately on the beta machines)", plan.beta.length, plan.beta.map(b => b.batch).join(", ")]);
   const ws0 = XLSX.utils.aoa_to_sheet(sum); ws0["!cols"] = [{ wch: 44 }, { wch: 12 }, { wch: 70 }, { wch: 14 }, { wch: 18 }, { wch: 14 }, { wch: 14 }, { wch: 18 }, { wch: 18 }, { wch: 12 }];
   XLSX.utils.book_append_sheet(wb, ws0, "Summary");
   const H = ["Seq", "Change part", "Changeover", "Planned start", "Planned end", "Run time", "Batch", "Brand", "Composition", "Type", "Size", "Pack", "Foil size", "Qty", "FMS planned date", "Delay", "Carton nos", "Foil issued", "Note", "Actual start", "Actual end", "Remarks"];
@@ -1029,7 +1044,7 @@ function workOrderRows(plan, T) {
       if (!foil && kz(it.foil)) checks.push("Foil size " + sp(it.foil) + " is not in the IoT list, left blank");
       if (!size && kz(it.size)) checks.push("Size " + sp(it.size) + " is not in the IoT list, left blank");
       if (!it.qty) checks.push("Quantity is missing");
-      const remarks = ["Seq " + it.seq, it.start ? (T.times ? "" : "Start " + it.start) : "Time not given", it.start && !T.times ? "End " + it.end : "", it.start ? "Run time " + hrs(it.min) : "", PART_LABEL[it.part], it.changeover === "CHANGEOVER" || it.changeover === "First set-up" ? it.changeover + " before this batch" : ""].filter(Boolean).join(" | ");
+      const remarks = [it.prio ? "PRIORITY" : "", "Seq " + it.seq, it.start ? (T.times ? "" : "Start " + it.start) : "Time not given", it.start && !T.times ? "End " + it.end : "", it.start ? "Run time " + hrs(it.min) : "", PART_LABEL[it.part], it.changeover === "CHANGEOVER" || it.changeover === "First set-up" ? it.changeover + " before this batch" : ""].filter(Boolean).join(" | ");
       rows.push({ machine: mach || m.name, mname: m.name, batch: it.batch, fms: sp(it.brand), product: pm.name || String(it.brand).trim(), how: pm.how, start: it.start ? xlSerial(it.startMin) : "", stop: it.start ? xlSerial(it.endMin) : "", qty: it.qty, foil, size, pack, remarks, checks });
       st.rows++; st[pm.how === "exact" ? "exact" : pm.how ? "near" : "missing"]++; if (checks.length) st.checks++;
     }
@@ -1132,14 +1147,98 @@ function renderWO() {
   };
 }
 idb("readonly", s => s.get("template")).then(rec => { if (rec && rec.buf && !woTpl) { try { setTemplate(rec.name, rec.buf, rec.savedAt, false); renderWO(); } catch (e) {} } }).catch(() => {});
+// ---------- priority batches ----------
+// Batches the owner wants to run first. A batch can wait long at an earlier stage and reach primary packing late, so its FMS
+// planned date makes it look new. The ticks last one day (owner, 12-12-2026) and stay in this browser only.
+const PRIO_KEY = "pm_priority_v1";
+function loadPrio() {
+  try { const s = JSON.parse(localStorage.getItem(PRIO_KEY) || "null"); if (s && s.day === stamp() && Array.isArray(s.batches)) return { day: s.day, set: new Set(s.batches.map(String)), missing: Array.isArray(s.missing) ? s.missing.map(String) : [] }; } catch (e) {}
+  return { day: stamp(), set: new Set(), missing: [] };
+}
+function savePrio() { try { localStorage.setItem(PRIO_KEY, JSON.stringify({ day: prio.day, batches: [...prio.set], missing: prio.missing })); } catch (e) {} }
+let prio = loadPrio(), prioMsg = "", prioQuery = "", prioOnly = false, pendIndex = null;
+// Where each matched batch stands in today's plan: on a machine (ok), or why it is not.
+function prioStatus(plan) {
+  const st = new Map();
+  for (const p of plan.sections) for (const m of p.machines) for (const g of m.groups) for (const it of g.items) st.set(it.batch, { ok: true, it, machine: m.name });
+  for (const it of plan.unallotted) if (!st.has(it.batch)) st.set(it.batch, { why: "not allotted (" + it.reason + ")" });
+  for (const it of plan.beta) if (!st.has(it.batch)) st.set(it.batch, { why: "Beta Lectum batch, planned separately" });
+  return st;
+}
+// Ticks the batches named in a list. Each row is a list of cells: a batch number ticks that batch, a brand name ticks every
+// ready batch of that brand. A row that has a batch number is read by the batch number alone.
+function applyPrioList(rows) {
+  const plan = window.lastPlan; if (!plan || !planItems) return;
+  const st = prioStatus(plan), byBatch = new Map(), byBrand = new Map(), pBatch = new Map(), pBrand = new Map();
+  const push = (m, k, v) => { if (!k) return; const a = m.get(k); if (!a) m.set(k, [v]); else if (!a.includes(v)) a.push(v); };
+  for (const it of planItems) { push(byBatch, kz(it.batch), it); push(byBrand, kz(it.brand), it); const t = packTail(it.brand); if (t) push(byBrand, kz(t.base), it); }
+  for (const p of pendIndex || []) if (p.result !== "Matched") { push(pBatch, kz(p.batch), p); push(pBrand, kz(p.brand), p); const t = packTail(p.brand); if (t) push(pBrand, kz(t.base), p); }
+  const HEAD = new Set(["BRAND", "BRANDNAME", "BRANDS", "BATCH", "BATCHNO", "BATCHNUMBER", "BATCHES", "PRODUCT", "PRODUCTNAME", "NAME", "SNO", "SRNO", "SLNO", "NO", "PRIORITY", "REMARKS", "QTY", "QUANTITY"]);
+  let ticked = 0, already = 0; const missing = [];
+  const take = items => { for (const it of items) { const s = st.get(it.batch); if (s && s.ok) { if (prio.set.has(it.batch)) already++; else { prio.set.add(it.batch); ticked++; } } else missing.push(sp(it.brand) + " " + it.batch + ": " + (s ? s.why : "bottle or no-foil pack, not planned on these machines")); } };
+  const notReady = ps => { for (const p of ps) missing.push(sp(p.brand) + " " + p.batch + ": in the pendency file but not ready (" + p.result + ")"); };
+  const brandOf = (m, c) => m.get(kz(c)) || (packTail(c) ? m.get(kz(packTail(c).base)) : null);
+  for (const row of rows) {
+    const cells = row.map(c => String(c == null ? "" : c).replace(/\s+/g, " ").trim()).filter(c => kz(c)); if (!cells.length) continue;
+    const bc = cells.filter(c => byBatch.has(kz(c)) || pBatch.has(kz(c)));
+    if (bc.length) { for (const c of bc) { if (byBatch.has(kz(c))) take(byBatch.get(kz(c))); else notReady(pBatch.get(kz(c))); } continue; }
+    let hit = false;
+    // A brand name can itself hold a comma, so the whole row is tried before its separate cells.
+    for (const c of cells.length > 1 ? [cells.join(" "), cells.join(", ")].concat(cells) : cells) {
+      const a = brandOf(byBrand, c), b = brandOf(pBrand, c);
+      if (a) take(a); if (b) notReady(b);
+      if (a || b) { hit = true; break; }
+    }
+    if (!hit) { const real = cells.filter(c => !HEAD.has(kz(c)) && !/^\d{1,4}\.?$/.test(c)); if (real.length) missing.push(real.join(" ") + ": not in today's pendency files"); }
+  }
+  prio.missing = [...new Set(missing)];
+  prioMsg = "From the list: " + ticked + " batch" + (ticked === 1 ? "" : "es") + " ticked" + (already ? ", " + already + " already ticked" : "") + (prio.missing.length ? ", " + prio.missing.length + " not ticked (see below)" : "") + ".";
+  savePrio(); renderPlan();
+}
+function renderPrio(plan) {
+  const el = $("prioSetup"); if (!el) return;
+  const box = el.querySelector(".flags"), keepScroll = box ? box.scrollTop : 0, det = el.querySelector("details.prioAdd"), wasOpen = det ? det.open : false, keepTxt = $("prioTxt") ? $("prioTxt").value : "";
+  let h = '<div class="schedBox prioBox"><b>Priority batches</b><div class="hint" style="margin-top:2px">Tick the batches that must run first, for example a batch that waited long at an earlier stage and reached packing late. A ticked batch goes to the front of its change part, and that change part moves to the front of its machine, after the change part already on the machine. Ticked batches run oldest first among themselves. The ticks are cleared every day.</div>';
+  if (!plan || !plan.allotted) { el.innerHTML = h + '<div class="status">Run the match first. The planned batches appear here.</div></div>'; return; }
+  const rows = []; for (const p of plan.sections) for (const m of p.machines) for (const g of m.groups) for (const it of g.items) rows.push({ it, m: m.name });
+  rows.sort((a, b) => sp(a.it.brand) < sp(b.it.brand) ? -1 : sp(a.it.brand) > sp(b.it.brand) ? 1 : a.it.batch < b.it.batch ? -1 : a.it.batch > b.it.batch ? 1 : 0);
+  const inPlan = new Set(rows.map(r => r.it.batch)), stale = [...prio.set].filter(b => !inPlan.has(b));
+  h += '<div class="prioBar"><span><b>' + plan.prio.length + "</b> ticked today" + (stale.length ? ' <span class="muted">(' + stale.length + " more ticked earlier today, not in this plan: " + esc(stale.join(", ")) + ")</span>" : "") + "</span>" + (prio.set.size ? '<a href="#" id="prioClear">Clear all ticks</a>' : "") + "</div>";
+  if (prioMsg) h += '<div class="status">' + esc(prioMsg) + "</div>";
+  if (prio.missing.length) h += '<div class="advice"><b>Not ticked from your list (' + prio.missing.length + ")</b><ul>" + prio.missing.map(x => "<li>" + esc(x) + "</li>").join("") + '</ul><a href="#" id="prioHide">Hide this</a></div>';
+  h += '<details class="prioAdd"><summary>Add a list of brand names or batch numbers</summary><textarea id="prioTxt" rows="4" placeholder="One brand name or batch number on each line"></textarea><button class="dl" id="prioGo">Tick these</button><button class="dl" id="prioPick">Choose a list file</button><input type="file" id="prioFile" accept=".csv,.txt,.xlsx,.xls" style="display:none"><div class="hint">A brand name ticks every ready batch of that brand. A batch number ticks only that batch. You can untick any batch in the list below. The file can be Excel, CSV or text.</div></details>';
+  h += '<div class="prioBar"><input type="text" id="prioQ" placeholder="Search brand or batch" value="' + esc(prioQuery) + '"><label><input type="checkbox" id="prioOnly"' + (prioOnly ? " checked" : "") + "> Show ticked only</label></div>";
+  h += '<div class="flags" style="margin-top:8px"><table><tr><th class="c"></th><th>Brand</th><th>Batch</th><th>Change part</th><th>Machine</th><th>#</th><th>Starts</th><th>Qty</th><th>FMS planned date</th></tr>';
+  for (const r of rows) { const it = r.it; h += '<tr data-k="' + esc((it.brand + " " + it.batch).toLowerCase()) + '"' + (it.prio ? ' class="pr"' : "") + '><td class="c"><input type="checkbox" class="ptick" data-b="' + esc(it.batch) + '"' + (it.prio ? " checked" : "") + "></td><td>" + esc(it.brand) + "</td><td>" + esc(it.batch) + "</td><td>" + esc(PART_LABEL[it.part]) + "</td><td>" + esc(r.m) + '</td><td class="n">' + it.seq + '</td><td class="t">' + (it.start ? esc(dayName(it.startMin) + " " + it.start) : "") + '</td><td class="n">' + fmtN(it.qty) + '</td><td class="t">' + esc(it.planned) + "</td></tr>"; }
+  el.innerHTML = h + "</table></div></div>";
+  const filter = () => { const q = prioQuery.trim().toLowerCase(); el.querySelectorAll("tr[data-k]").forEach(tr => { tr.style.display = (!q || tr.dataset.k.includes(q)) && (!prioOnly || tr.classList.contains("pr")) ? "" : "none"; }); };
+  filter(); el.querySelector(".flags").scrollTop = keepScroll; el.querySelector("details.prioAdd").open = wasOpen; $("prioTxt").value = keepTxt;
+  $("prioQ").oninput = e => { prioQuery = e.target.value; filter(); };
+  $("prioOnly").onchange = e => { prioOnly = e.target.checked; filter(); };
+  el.querySelectorAll(".ptick").forEach(c => c.onchange = () => { if (c.checked) prio.set.add(c.dataset.b); else prio.set.delete(c.dataset.b); prioMsg = ""; savePrio(); renderPlan(); });
+  if ($("prioClear")) $("prioClear").onclick = e => { e.preventDefault(); prio.set.clear(); prio.missing = []; prioMsg = ""; savePrio(); renderPlan(); };
+  if ($("prioHide")) $("prioHide").onclick = e => { e.preventDefault(); prio.missing = []; savePrio(); renderPrio(window.lastPlan); };
+  const lines = t => String(t).split(/\r?\n/).map(l => l.split(/[\t,;]/));
+  $("prioGo").onclick = () => { const t = $("prioTxt").value; if (!t.trim()) return; $("prioTxt").value = ""; applyPrioList(lines(t)); };
+  $("prioPick").onclick = () => $("prioFile").click();
+  $("prioFile").onchange = async e => {
+    const f = e.target.files[0]; if (!f) return;
+    try {
+      if (/\.xlsx?$/i.test(f.name)) { const wb = XLSX.read(await f.arrayBuffer(), { type: "array" }); applyPrioList(XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: false, defval: "" })); }
+      else applyPrioList(lines(await f.text()));
+    } catch (err) { prioMsg = "Could not read " + f.name + ": " + (err && err.message || err); renderPrio(window.lastPlan); }
+  };
+}
 function renderPlan() {
   const out = $("planOut");
-  if (!planItems) { window.lastPlan = null; out.innerHTML = '<div class="status">Run the match first. The plan appears here.</div>'; renderWO(); return; }
-  const plan = planAll(planItems.map(x => ({ ...x })), machineCfgs, sched, startMinOf()); plan.opts = sched; plan.startMin = startMinOf(); window.lastPlan = plan;
+  if (prio.day !== stamp()) { prio = { day: stamp(), set: new Set(), missing: [] }; prioMsg = ""; savePrio(); }   // ticks last one day
+  if (!planItems) { window.lastPlan = null; out.innerHTML = '<div class="status">Run the match first. The plan appears here.</div>'; renderPrio(null); renderWO(); return; }
+  const plan = planAll(planItems.map(x => ({ ...x })), machineCfgs, sched, startMinOf(), prio.set); plan.opts = sched; plan.startMin = startMinOf(); window.lastPlan = plan;
+  renderPrio(plan);
   if (!plan.allotted && !plan.unallotted.length && !plan.beta.length) { out.innerHTML = '<div class="status">No batches to plan in the matched list.</div>'; renderWO(); return; }
   const fname = "MACHINE PLAN " + stamp() + ".xlsx";
   const noTime = plan.sections.reduce((s, p) => s + p.machines.reduce((t, m) => t + (m.untimed || 0), 0), 0);
-  let h = '<div><button class="dl" id="planDl">Download ' + fname + '</button></div><div class="hint">One sheet per machine with start and end times, plus Summary, All planned and Not allotted. Planned: ' + plan.allotted + " batches with " + plan.changeovers + " changeovers. Without a time yet: " + noTime + ". Not allotted: " + plan.unallotted.length + ". Bottle or no-foil packs left out: " + plan.skipped + ". Beta Lectum batches left out: " + plan.beta.length + (plan.beta.length ? " (" + esc(plan.beta.map(b => b.batch).join(", ")) + ")" : "") + ".</div>";
+  let h = '<div><button class="dl" id="planDl">Download ' + fname + '</button></div><div class="hint">One sheet per machine with start and end times, plus Summary, All planned and Not allotted. Planned: ' + plan.allotted + " batches with " + plan.changeovers + " changeovers. Priority batches: " + plan.prio.length + ". Without a time yet: " + noTime + ". Not allotted: " + plan.unallotted.length + ". Bottle or no-foil packs left out: " + plan.skipped + ". Beta Lectum batches left out: " + plan.beta.length + (plan.beta.length ? " (" + esc(plan.beta.map(b => b.batch).join(", ")) + ")" : "") + ".</div>";
   if (plan.startMin == null) h += '<div class="status"><span class="err">Pick a start date above to get start and end times.</span></div>';
   for (const p of plan.sections) {
     h += '<h3 class="sech">' + p.sec.title + ' <span class="muted">' + p.allotted + " batches, " + fmtN(p.total) + ", " + hrs(p.totalRun) + " running</span></h3>";
@@ -1150,7 +1249,7 @@ function renderPlan() {
     if (p.advice.length) h += '<div class="advice"><b>Load check</b><ul>' + p.advice.map(a => "<li>" + esc(a) + "</li>").join("") + "</ul></div>";
     for (const m of p.machines) if (m.batches) {
       h += "<details><summary>" + esc(m.name) + ": " + m.batches + " batches, " + hrs(m.run) + " running" + (m.finish != null ? ", finishes " + esc(dayName(m.finish) + " " + fmtClock(m.finish)) : "") + '</summary><div class="flags"><table><tr><th>#</th><th>Change part</th><th>Start</th><th>End</th><th>Run</th><th>Batch</th><th>Brand</th><th>Qty</th><th>Size</th><th>Pack</th><th>Foil</th><th>Note</th></tr>';
-      for (const g of m.groups) for (const it of g.items) h += "<tr" + (it.changeover === "CHANGEOVER" ? ' class="co"' : "") + "><td>" + it.seq + "</td><td>" + (it.changeover ? "<b>" + esc(PART_LABEL[it.part]) + '</b><br><span class="muted">' + esc(coTxt(it, sched)) + "</span>" : "") + '</td><td class="t">' + (it.start ? esc(dayName(it.startMin) + " " + it.start) : "") + '</td><td class="t">' + (it.end ? esc(dayName(it.endMin) + " " + it.end) : "") + '</td><td class="t">' + esc(runTxt(it)) + "</td><td>" + esc(it.batch) + "</td><td>" + esc(it.brand) + '</td><td class="n">' + fmtN(it.qty) + "</td><td>" + esc(it.size) + "</td><td>" + esc(it.layout) + "</td><td>" + esc(it.foil) + "</td><td>" + esc(it.note) + "</td></tr>";
+      for (const g of m.groups) for (const it of g.items) h += '<tr class="' + (it.changeover === "CHANGEOVER" ? "co " : "") + (it.prio ? "pr" : "") + '"><td>' + it.seq + "</td><td>" + (it.changeover ? "<b>" + esc(PART_LABEL[it.part]) + '</b><br><span class="muted">' + esc(coTxt(it, sched)) + "</span>" : "") + '</td><td class="t">' + (it.start ? esc(dayName(it.startMin) + " " + it.start) : "") + '</td><td class="t">' + (it.end ? esc(dayName(it.endMin) + " " + it.end) : "") + '</td><td class="t">' + esc(runTxt(it)) + "</td><td>" + esc(it.batch) + "</td><td>" + esc(it.brand) + '</td><td class="n">' + fmtN(it.qty) + "</td><td>" + esc(it.size) + "</td><td>" + esc(it.layout) + "</td><td>" + esc(it.foil) + "</td><td>" + esc(it.note) + "</td></tr>";
       h += "</table></div></details>";
     }
   }
@@ -1165,17 +1264,19 @@ function renderPlan() {
 }
 function setPlanFromResults(results) {
   planItems = results.flatMap(r => itemsFromRows(r.label, r.rows));
+  // Every pending batch with its match result, so a name on a priority list that is not ready can be told why.
+  pendIndex = results.flatMap(r => { const T = r.lists.total, h = T[0].map(x => String(x).trim()), b = h.indexOf(r.label === "Tablet" ? "Batch #" : "Batch"), n = h.indexOf("Brand Name"), e = h.length - 1; return T.slice(1).map(x => ({ batch: String(x[b] == null ? "" : x[b]).trim(), brand: String(x[n] == null ? "" : x[n]).trim(), result: String(x[e] == null ? "" : x[e]) })); });
   renderPlan();
 }
 renderSchedSetup(); renderMachineSetup(); renderPlan();
 // For automated testing: plan straight from raw FMS CSV text, skipping the sheet match. start is "YYYY-MM-DD HH:MM".
-window.planFromText = (t, c, cfgs, opts, start) => {
+window.planFromText = (t, c, cfgs, opts, start, prioList) => {
   const items = [];
   for (const [txt, kind] of [[t, "Tablet"], [c, "Capsule"]]) if (txt) { const d = detect("x.csv", txt); items.push(...itemsFromRows(kind, [d.hdr].concat(d.rows))); }
   const full = Object.fromEntries(SECTIONS.map(s => [s.id, (cfgs && cfgs[s.id]) || s.defaults]));
   const sm = start ? (() => { const m = start.match(/^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})$/); return Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]) / 60000; })() : null;
-  const plan = planAll(items, full, opts || SCHED_DEFAULT, sm);
-  return { allot: plan.sections.flatMap(p => p.machines.flatMap(m => m.groups.flatMap(g => g.items.map(it => [it.batch, m.name, it.seq, it.part, it.changeover, it.note, it.start || "", it.end || ""])))), un: plan.unallotted.map(it => [it.batch, it.reason]), skipped: plan.skipped, beta: plan.beta.map(it => it.batch),
+  const plan = planAll(items, full, opts || SCHED_DEFAULT, sm, new Set(prioList || []));
+  return { prio: plan.prio, allot: plan.sections.flatMap(p => p.machines.flatMap(m => m.groups.flatMap(g => g.items.map(it => [it.batch, m.name, it.seq, it.part, it.changeover, it.note, it.start || "", it.end || ""])))), un: plan.unallotted.map(it => [it.batch, it.reason]), skipped: plan.skipped, beta: plan.beta.map(it => it.batch),
     machines: plan.sections.flatMap(p => p.machines.map(m => [m.name, m.qty, m.batches, m.changeovers, m.run, m.finish != null ? fmtClock(m.finish) : "", m.untimed || 0, m.groups.map(g => g.part)])), advice: plan.sections.flatMap(p => p.advice) };
 };
 // For automated testing: load a template from a URL, plan from raw CSV text with the page's own settings, return the filled file.
